@@ -1150,11 +1150,14 @@ void runSmartBmsControl() {
 
   float effMaxSoc = monthlyBalActive ? 100.0f : cfg.maxSocLimit;
 
-  // Kritik durum tespiti: %90 kesme, hücre >=3.45V/3.51V/3.55V freni, <=%20 şebekeye geçiş veya termal yükselişte 0ms ANINDA müdahale et!
+  // Kritik durum tespiti: %90 kesme, hücre >=3.45V/3.51V/3.55V freni, <=%20 veya <=3.05V şebekeye geçiş ve termalde 0ms ANINDA müdahale!
+  bool lowBatCond         = (bms.soc <= cfg.socToGrid) ||
+                            (bms.minCellV > 1.5f && bms.minCellV <= 3.05f) ||
+                            (bms.totalVoltage > 30.0f && bms.totalVoltage <= 49.0f);
   bool urgentSocOrCellCap = (!socCapActive && effMaxSoc < 99.5f && (bms.soc >= effMaxSoc || bms.maxCellV >= 3.51f));
   bool urgentCellSoften   = (chargeVoltStage == 0 && bms.maxCellV >= cfg.cellTaper1V);
   bool urgentCellEmerg    = (bms.maxCellV >= cfg.cellEmergV && currentTargetChargeAmp > cfg.balChargeAmp);
-  bool urgentLowGrid      = (currentTargetOutputPop != "POP00" && (bms.soc <= cfg.socToGrid || (bms.minCellV > 1.5f && bms.minCellV <= cfg.cellLowCutV)));
+  bool urgentLowGrid      = (currentTargetOutputPop != "POP00" && lowBatCond);
   bool urgentAction       = thermalEscalated || urgentSocOrCellCap || urgentCellSoften || urgentCellEmerg || urgentLowGrid;
 
   // EEPROM koruması: Sadece rutin yumuşak geçişlerde 30 sn bekle; kritik olaylarda ve kullanıcı ayarında 0ms ANINDA çalıştır!
@@ -1269,24 +1272,33 @@ void runSmartBmsControl() {
     return;
   }
 
-  // --- KATMAN 2: GERÇEK % SoC VE EN DÜŞÜK HÜCREYE GÖRE ŞEBEKE / AKÜ GEÇİŞİ ---
+  // --- KATMAN 2: GERÇEK % SoC + HÜCRE VOLTAJIYLA GEL-GİT YAPMAYAN ŞEBEKE / AKÜ GEÇİŞİ ---
+  // Kışın BMS % sayacı yukarı kaysa bile hücre <=3.05V (veya paket <=49.0V) olunca şebekeye geçer;
+  // Gece yük kalkınca oluşan boşta voltaj zıplamasına (3.15V) aldanmaz, gerçek şarj (>=3.24V & güneş/akım) bekler!
   String desiredPop = currentTargetOutputPop;
-  if (bms.soc <= cfg.socToGrid || (bms.minCellV > 1.5f && bms.minCellV <= cfg.cellLowCutV)) {
-    desiredPop = "POP00"; // Şebekeye (Utility) geç
-  } else if (bms.soc >= cfg.socToBattery && bms.minCellV >= (cfg.cellLowCutV + 0.15f)) {
-    desiredPop = "POP02"; // SBU (Akü + Güneş) moduna geç
+  bool enterGridNow = (bms.soc <= cfg.socToGrid) ||
+                      (bms.minCellV > 1.5f && bms.minCellV <= 3.05f) ||
+                      (bms.totalVoltage > 30.0f && bms.totalVoltage <= 49.0f);
+  bool readyForBat  = (bms.soc >= cfg.socToBattery) &&
+                      (bms.minCellV >= 3.24f) &&
+                      (inv.pvPowerWatt >= 120 || bms.current >= 2.0f || bms.minCellV >= 3.28f);
+  if (enterGridNow) {
+    desiredPop = "POP00"; // Şebekeye (Utility) geç ve sabah gerçek doluma kadar koru
+  } else if (readyForBat) {
+    desiredPop = "POP02"; // Gerçek dolum sağlandı -> SBU (Akü + Güneş) moduna dön
   }
 
   if (desiredPop.length() > 0 && desiredPop != currentTargetOutputPop) {
     String r = sendInverterCommand(desiredPop, 800);
     currentTargetOutputPop = desiredPop;
-    inv.lastCmdSent = desiredPop + (desiredPop == "POP00" ? " [SoC Dusuk->Sebeke] " : " [SoC Yeterli->Aku/SBU] ") + r;
+    forceQpiriRefresh = true;
+    inv.lastCmdSent = desiredPop + (desiredPop == "POP00" ? " [Dusuk Pil/Hucre->Sebeke] " : " [Gercek Dolum->Aku/SBU] ") + r;
     lastInverterCmdMs = millis();
     return;
   }
 
   // --- KATMAN 3: ACİL ŞEBEKE DESTEK ŞARJI (Sadece kritik düşük pilde devreye girer; kullanıcının manuel CSO/OSO ayarına dokunmaz!) ---
-  if (bms.soc <= cfg.socGridChgOn || (bms.minCellV > 1.5f && bms.minCellV <= 2.85f)) {
+  if (bms.soc <= cfg.socGridChgOn || (bms.minCellV > 1.5f && bms.minCellV <= 2.90f)) {
     if (!emergGridChgActive || currentTargetChgPcp != "PCP02") {
       String r = sendInverterCommand("PCP02", 800);
       emergGridChgActive = true;
@@ -1295,7 +1307,7 @@ void runSmartBmsControl() {
       inv.lastCmdSent = "PCP02 [Acil Sebeke Sarji ACIK] " + r;
       lastInverterCmdMs = millis();
     }
-  } else if (emergGridChgActive && bms.soc >= cfg.socGridChgOff) {
+  } else if (emergGridChgActive && bms.soc >= cfg.socGridChgOff && bms.minCellV >= 3.18f) {
     String r = sendInverterCommand("PCP03", 800);
     emergGridChgActive = false;
     currentTargetChgPcp = "PCP03";
