@@ -256,7 +256,8 @@ uint16_t calcVoltronicCRC(const uint8_t *pin, uint8_t len) {
 
 // İnvertere WatchPower komutu gönder ve yanıtı oku (Thread-Safe)
 String sendInverterCommand(const String& cmd, uint32_t timeoutMs = 1200) {
-  if (invMutex) xSemaphoreTake(invMutex, pdMS_TO_TICKS(3000));
+  if (invMutex) xSemaphoreTake(invMutex, pdMS_TO_TICKS(3500));
+  delay(45); // 2400 baud Voltronic DSP çerçeveler arası sessizlik süresi (çakışmayı %100 önler)
   while (Serial2.available()) Serial2.read(); // Tamponu temizle
 
   uint16_t crc = calcVoltronicCRC((const uint8_t*)cmd.c_str(), cmd.length());
@@ -1107,16 +1108,24 @@ void runSmartBmsControl() {
     }
   }
 
-  // --- AYLIK OTOMATİK %100 BALANS & KALİBRASYON GÜNÜ KONTROLÜ ---
+  // --- 15 GÜNDE BİR (AYIN 1'İ VE 15'İ) OTOMATİK %100 BALANS & SoC KALİBRASYON KONTROLÜ ---
   struct tm tiBal;
   if (cfg.autoMonthlyBal && getLocalTime(&tiBal, 10) && tiBal.tm_year >= 120) {
     int ym = (tiBal.tm_year + 1900) * 100 + (tiBal.tm_mon + 1);
-    // İlk kurulumda hedef gün bu ay zaten geçtiyse (örn. 25 Kasım > 1), bir sonraki ayın 1'ini bekle
-    if (cfg.lastBalMonth == 0 && tiBal.tm_mday > cfg.balDayOfMonth) {
-      cfg.lastBalMonth = ym;
-      prefs.putInt("lastBalM", ym);
+    int halfIdx = (tiBal.tm_mday >= 15) ? 2 : 1;
+    int periodId = ym * 10 + halfIdx; // Örn: 2026121 (1-14 Aralık), 2026122 (15-31 Aralık)
+    // Eski YYYYMM formatından (örn. 202611) yeni 15 günlük formata yumuşak geçiş: bir sonraki 1 veya 15'i bekle
+    if (cfg.lastBalMonth > 0 && cfg.lastBalMonth < 1000000) {
+      int curTargetDay = (halfIdx == 2) ? 15 : 1;
+      if (tiBal.tm_mday > curTargetDay) {
+        cfg.lastBalMonth = periodId;
+        prefs.putInt("lastBalM", periodId);
+      }
+    } else if (cfg.lastBalMonth == 0 && tiBal.tm_mday != 1 && tiBal.tm_mday != 15) {
+      cfg.lastBalMonth = periodId;
+      prefs.putInt("lastBalM", periodId);
     }
-    if (tiBal.tm_mday >= cfg.balDayOfMonth && cfg.lastBalMonth != ym) {
+    if (cfg.lastBalMonth != periodId) {
       if (!monthlyBalActive) {
         monthlyBalActive = true;
         balHoldStartMs = 0;
@@ -1129,12 +1138,12 @@ void runSmartBmsControl() {
         bool fastDone = (bms.soc >= 99.8f && bms.cellDiffMv <= 15.0f && heldMs >= 5UL * 60UL * 1000UL);
         bool fullDone = (heldMs >= 20UL * 60UL * 1000UL);
         if (fastDone || fullDone) {
-          cfg.lastBalMonth = ym;
-          prefs.putInt("lastBalM", ym);
+          cfg.lastBalMonth = periodId;
+          prefs.putInt("lastBalM", periodId);
           monthlyBalActive = false;
           balHoldStartMs = 0;
           forceSmartCheck = true;
-          inv.lastCmdSent = "[Aylik Balans Bitti " + String(ym) + "] Normal %" + String(cfg.maxSocLimit, 0) + " moda donuldu";
+          inv.lastCmdSent = "[15 Gunluk Balans Bitti " + String(periodId) + "] Normal %" + String(cfg.maxSocLimit, 0) + " moda donuldu";
         }
       } else if (bms.soc < 95.0f && bms.maxCellV < 3.40f) {
         balHoldStartMs = 0;
@@ -1146,6 +1155,22 @@ void runSmartBmsControl() {
   } else if (!cfg.autoMonthlyBal) {
     monthlyBalActive = false;
     balHoldStartMs = 0;
+  }
+
+  // --- OTOMATİK ALT %20 SoC SAPMA KALİBRASYONU (Kışın BMS % sayacı yukarı kayarsa gerçek 49.0V/3.05V dizinde düzeltir!) ---
+  static int lowKneeStreak = 0;
+  static uint32_t lastAutoSocCalMs = 0;
+  bool atTrueLowKnee = ((bms.minCellV > 1.5f && bms.minCellV <= 3.05f) ||
+                        (bms.totalVoltage > 30.0f && bms.totalVoltage <= 49.0f)) &&
+                       (bms.current > -18.0f && bms.current < 1.0f); // Ani yüksek yük çökmesi değil, normal yükte gerçek boşalma
+  if (atTrueLowKnee) lowKneeStreak++;
+  else lowKneeStreak = 0;
+  if (lowKneeStreak >= 3 && bms.soc > (cfg.socToGrid + 3.0f) &&
+      (lastAutoSocCalMs == 0 || (millis() - lastAutoSocCalMs >= 6UL * 3600UL * 1000UL))) {
+    String calRes = handleBmsControlCmd("BMS:SOC:" + String(cfg.socToGrid, 1));
+    lastAutoSocCalMs = millis();
+    lowKneeStreak = 0;
+    inv.lastCmdSent = "[Oto Alt Kalibrasyon -> %" + String(cfg.socToGrid, 0) + "] " + calRes;
   }
 
   float effMaxSoc = monthlyBalActive ? 100.0f : cfg.maxSocLimit;
@@ -1279,9 +1304,10 @@ void runSmartBmsControl() {
   bool enterGridNow = (bms.soc <= cfg.socToGrid) ||
                       (bms.minCellV > 1.5f && bms.minCellV <= 3.05f) ||
                       (bms.totalVoltage > 30.0f && bms.totalVoltage <= 49.0f);
+  bool realSolarChg = (inv.pvPowerWatt >= 150) || (!inv.acChgOn && bms.current >= 2.5f);
   bool readyForBat  = (bms.soc >= cfg.socToBattery) &&
-                      (bms.minCellV >= 3.24f) &&
-                      (inv.pvPowerWatt >= 120 || bms.current >= 2.0f || bms.minCellV >= 3.28f);
+                      (bms.minCellV >= 3.25f) &&
+                      (realSolarChg || bms.minCellV >= 3.31f);
   if (enterGridNow) {
     desiredPop = "POP00"; // Şebekeye (Utility) geç ve sabah gerçek doluma kadar koru
   } else if (readyForBat) {
