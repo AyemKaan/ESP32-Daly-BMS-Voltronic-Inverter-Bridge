@@ -692,7 +692,8 @@ function renderData(d){
   document.getElementById('soc').innerText = '%' + soc.toFixed(1);
   document.getElementById('socBar').style.width = Math.max(0, Math.min(100, soc)) + '%';
   document.getElementById('bmsVW').innerText = Number(b.v||0).toFixed(2) + 'V • ' + (b.a>=0?'+':'') + Number(b.a||0).toFixed(1) + 'A (' + (b.w||0) + 'W)';
-  document.getElementById('bmsAhSub').innerText = Number(b.ah||0).toFixed(0) + '/' + Number(bs.ratedAh||280).toFixed(0) + 'Ah • ' + (b.cyc||0) + ' Döngü • ' + (stNames[b.st]||'-');
+  const invPctTxt = (i.batPct !== undefined) ? ('İnv:%' + i.batPct + ' • ') : ((b.cyc||0) + ' Döngü • ');
+  document.getElementById('bmsAhSub').innerText = Number(b.ah||0).toFixed(0) + '/' + Number(bs.ratedAh||280).toFixed(0) + 'Ah • ' + invPctTxt + (stNames[b.st]||'-');
 
   const pvW = Number(i.pvW||0);
   const sccActive = !!(i.sccChg || pvW >= 15);

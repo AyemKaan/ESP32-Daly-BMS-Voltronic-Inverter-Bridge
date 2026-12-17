@@ -118,6 +118,7 @@ struct InverterData {
   int      acLoadWatt      = 0;     // Aktif Ev Yükü (Watt)
   int      loadPercent     = 0;     // Yük Yüzdesi (%)
   float    invBattVoltage  = 0.0;   // İnverterin ölçtüğü Akü Voltajı (V)
+  int      invBatPct       = 0;     // QPIGS[10]: İnverter Ekranındaki Akü Yüzdesi (%)
   int      chgCurrent      = 0;     // İnverter Şarj Akımı (A)
   int      disCurrent      = 0;     // İnverter Deşarj Akımı (A)
   int      invTemp         = 0;     // Gerçek İnverter Soğutucu Sıcaklığı (°C - Q1 max(IGBT,DCDC,Trafo))
@@ -206,8 +207,12 @@ String   currentTargetChgPcp    = "";
 bool     emergGridChgActive     = false; // Acil düşük pil şebeke şarjını ESP32 mi açtı?
 bool     baseLiFePO4Synced      = false;
 bool     socCapActive           = false; // Üst % SoC şarj sınırı şu an devrede mi?
-bool     monthlyBalActive       = false; // Aylık otomatik %100 balans günü şu an devrede mi?
-uint32_t balHoldStartMs         = 0;     // Aylık tepe balans bekleme sayacı
+bool     monthlyBalActive       = false; // 15 günlük otomatik %100 balans günü şu an devrede mi?
+bool     oneTimeFullActive      = false; // Tek seferlik %100 tam dolum (BMS + İnverter %100 -> sonra otomatik %90 SBU)
+bool     oneTimeGridPrepared    = false; // Tek seferlik %100 dolum için şarj hazırlığı yapıldı mı?
+bool     oneTimeTapered         = false; // Tek seferlik %100 dolumda >=3.45V 10A yumuşatmasına geçildi mi?
+uint32_t oneTimeStartMs         = 0;     // Tek seferlik %100 dolum başlangıç zamanı
+uint32_t balHoldStartMs         = 0;     // Tepe balans bekleme sayacı
 int      chargeVoltStage        = -1;    // 0=BOOST(56.8/56.0V), 1=YUMUSAT(55.2/54.0V), 2=DURDUR(52.8V/0A)
 int      thermalLevel           = 0;     // 0=Normal, 1=Kısma1(40A), 2=Kısma2(10A), 3=ACİL BYPASS(POP00)
 bool     thermalBypassActive    = false; // İnverter aşırı ısınma acil şebeke bypass aktif mi?
@@ -530,6 +535,7 @@ void pollInverter() {
     inv.loadPercent    = (int)v[6];
     inv.invBattVoltage = v[8];
     inv.chgCurrent     = (int)v[9];
+    inv.invBatPct      = constrain((int)v[10], 0, 100);
     inv.mpptTemp       = (int)v[11];
     int q1Max          = max(max(inv.igbtTemp, inv.dcdcTemp), max(inv.trafoTemp, inv.sccTemp));
     inv.invTemp        = (q1Max > 0) ? q1Max : inv.mpptTemp;
@@ -1017,6 +1023,15 @@ String setInverterChargeAmp(int amp, String* usedCmd = nullptr) {
   return r;
 }
 
+int currentBalPeriodId() {
+  struct tm tNow;
+  if (getLocalTime(&tNow, 20) && tNow.tm_year >= 120) {
+    int ym = (tNow.tm_year + 1900) * 100 + (tNow.tm_mon + 1);
+    return ym * 10 + ((tNow.tm_mday >= 15) ? 2 : 1);
+  }
+  return 2026122;
+}
+
 void runSmartBmsControl() {
   if (!cfg.autoManage || !inv.connected) return;
 
@@ -1108,6 +1123,101 @@ void runSmartBmsControl() {
     }
   }
 
+  // --- TEK SEFERLİK %100 TAM DOLUM (HEM BMS HEM İNVERTER %100 -> SONRA OTOMATİK %90 SBU!) ---
+  if (oneTimeFullActive) {
+    if (oneTimeStartMs == 0) oneTimeStartMs = millis();
+    socCapActive = false;
+
+    if (!oneTimeGridPrepared) {
+      sendInverterCommand("PSDV43.5", 700); // İnverter LCD % hesabının 53.7V+'da %100 göstermesi için güvenli taban
+      setInverterVoltages(56.4f, 56.0f);
+      if (inv.pvPowerWatt < 800) {
+        sendInverterCommand("POP00", 700);
+        sendInverterCommand("PCP02", 700);
+        sendInverterCommand("MUCHGC030", 700);
+        setInverterChargeAmp(40);
+        currentTargetOutputPop = "POP00";
+        currentTargetChgPcp    = "PCP02";
+        currentTargetChargeAmp = 40;
+      } else {
+        setInverterChargeAmp(cfg.maxChargeAmp);
+        currentTargetChargeAmp = cfg.maxChargeAmp;
+      }
+      oneTimeGridPrepared = true;
+      oneTimeTapered = false;
+      balHoldStartMs = 0;
+      forceQpiriRefresh = true;
+      lastInverterCmdMs = millis();
+      smartStatusMsg = "TEK SEFERLIK %100 DOLUM BASLADI (BMS:%" + String(bms.soc, 1) + " Inv:%" + String(inv.invBatPct) + ")";
+      inv.lastCmdSent = "[1 Kez %100 Dolum] 56.4V/56.0V Sarj Baslatildi";
+      return;
+    }
+
+    // Hücre >= 3.45V olunca 10A hassas balans hızına düşür (BMS 3.55V/3.60V OVP'ye asla çarpmaz!)
+    if (!oneTimeTapered && bms.maxCellV >= 3.45f) {
+      setInverterVoltages(55.6f, 55.2f);
+      sendInverterCommand("MUCHGC010", 700);
+      setInverterChargeAmp(10);
+      currentTargetChargeAmp = 10;
+      oneTimeTapered = true;
+      forceQpiriRefresh = true;
+      lastInverterCmdMs = millis();
+      inv.lastCmdSent = "[1 Kez %100] Hucre >=3.45V -> 10A Hassas Dengeleme";
+    }
+
+    if (bms.maxCellV >= 3.45f) {
+      if (balHoldStartMs == 0) balHoldStartMs = millis();
+    } else if (bms.maxCellV < 3.41f) {
+      balHoldStartMs = 0;
+    }
+    uint32_t heldMs = (balHoldStartMs > 0) ? (millis() - balHoldStartMs) : 0;
+    bool cellFull   = (bms.maxCellV >= 3.49f) ||
+                      (bms.maxCellV >= 3.45f && heldMs >= 3UL * 60UL * 1000UL) ||
+                      (bms.maxCellV >= 3.44f && inv.invBatPct >= 100 && bms.current >= 0.0f && bms.current <= 5.5f);
+    bool timedOut   = (millis() - oneTimeStartMs >= 45UL * 60UL * 1000UL);
+
+    if (cellFull || timedOut) {
+      String calRes = "Zaman Asimi";
+      if (cellFull || bms.maxCellV >= 3.42f) {
+        calRes = handleBmsControlCmd("BMS:SOC:100.0");
+      }
+      int pid = currentBalPeriodId();
+      cfg.lastBalMonth = pid;
+      prefs.putInt("lastBalM", pid);
+      prefs.putBool("otFull", false);
+      oneTimeFullActive   = false;
+      oneTimeGridPrepared = false;
+      oneTimeTapered      = false;
+      oneTimeStartMs      = 0;
+      monthlyBalActive    = false;
+      balHoldStartMs      = 0;
+
+      // Şebeke şarjını kapat, SBU (Akü/Solar) moduna dön ve normal %90 üst sınır korumasına bırak!
+      sendInverterCommand("PCP03", 700);
+      sendInverterCommand("MUCHGC002", 700);
+      sendInverterCommand("PBCV48.0", 700);
+      sendInverterCommand("PBDV53.0", 700);
+      sendInverterCommand("POP02", 700);
+      currentTargetOutputPop = "POP02";
+      currentTargetChgPcp    = "PCP03";
+      if (cfg.maxSocLimit < 99.5f) {
+        setInverterVoltages(52.8f, 52.8f);
+        setInverterChargeAmp(10);
+        socCapActive = true;
+        chargeVoltStage = 2;
+        currentTargetChargeAmp = 10;
+      }
+      forceQpiriRefresh = true;
+      lastInverterCmdMs = millis();
+      smartStatusMsg = "%100 DOLUM TAMAMLANDI! (BMS:%100 Inv:%" + String(inv.invBatPct) + " -> Normal SBU)";
+      inv.lastCmdSent = "[%100 Tamamlandi -> Normal %" + String(cfg.maxSocLimit, 0) + " SBU] " + calRes;
+      return;
+    }
+
+    smartStatusMsg = "1 KEZ %100 DOLUYOR (BMS:%" + String(bms.soc, 1) + " Inv:%" + String(inv.invBatPct) + " Max:" + String(bms.maxCellV, 3) + "V)";
+    return;
+  }
+
   // --- 15 GÜNDE BİR (AYIN 1'İ VE 15'İ) OTOMATİK %100 BALANS & SoC KALİBRASYON KONTROLÜ ---
   struct tm tiBal;
   if (cfg.autoMonthlyBal && getLocalTime(&tiBal, 10) && tiBal.tm_year >= 120) {
@@ -1131,21 +1241,22 @@ void runSmartBmsControl() {
         balHoldStartMs = 0;
         forceSmartCheck = true;
       }
-      // Tepe balans tamamlanma kriteri: >=%99 veya >=3.45V'da 20dk (veya >=%99.8 & delta<=15mV'da 5dk)
-      if (bms.soc >= 99.0f || bms.maxCellV >= 3.45f) {
+      // Gerçek hücre voltajı tepeye (>=3.45V) ulaşmadan tamamlandı sayma; bitince BMS'i de %100.0 kalibre et!
+      if (bms.maxCellV >= 3.45f) {
         if (balHoldStartMs == 0) balHoldStartMs = millis();
         uint32_t heldMs = millis() - balHoldStartMs;
-        bool fastDone = (bms.soc >= 99.8f && bms.cellDiffMv <= 15.0f && heldMs >= 5UL * 60UL * 1000UL);
-        bool fullDone = (heldMs >= 20UL * 60UL * 1000UL);
+        bool fastDone = (bms.maxCellV >= 3.48f && bms.cellDiffMv <= 15.0f && heldMs >= 3UL * 60UL * 1000UL);
+        bool fullDone = (heldMs >= 15UL * 60UL * 1000UL);
         if (fastDone || fullDone) {
+          handleBmsControlCmd("BMS:SOC:100.0");
           cfg.lastBalMonth = periodId;
           prefs.putInt("lastBalM", periodId);
           monthlyBalActive = false;
           balHoldStartMs = 0;
           forceSmartCheck = true;
-          inv.lastCmdSent = "[15 Gunluk Balans Bitti " + String(periodId) + "] Normal %" + String(cfg.maxSocLimit, 0) + " moda donuldu";
+          inv.lastCmdSent = "[15 Gunluk %100 Balans Bitti " + String(periodId) + "] Normal %" + String(cfg.maxSocLimit, 0) + " moda donuldu";
         }
-      } else if (bms.soc < 95.0f && bms.maxCellV < 3.40f) {
+      } else if (bms.maxCellV < 3.40f) {
         balHoldStartMs = 0;
       }
     } else {
@@ -1244,11 +1355,11 @@ void runSmartBmsControl() {
     desiredVoltStage = 1;
     desiredAmp = cfg.balChargeAmp;
     reason = "Acil Tepe Freni (Hucre >= " + String(cfg.cellEmergV, 2) + "V -> 55.2V/" + String(cfg.balChargeAmp) + "A)";
-  } else if (bms.maxCellV >= cfg.cellTaper2V || (effMaxSoc >= 99.5f && bms.soc >= 96.0f) || (bms.cellDiffMv >= 45.0f && bms.maxCellV >= 3.40f)) {
+  } else if (bms.maxCellV >= cfg.cellTaper2V || (bms.cellDiffMv >= 45.0f && bms.maxCellV >= 3.42f)) {
     desiredVoltStage = 1;
     desiredAmp = cfg.balChargeAmp;
     reason = "1A Balans Modu (" + String(cfg.cellTaper2V, 2) + "V -> 55.2V/" + String(cfg.balChargeAmp) + "A)";
-  } else if (bms.maxCellV >= cfg.cellTaper1V || (effMaxSoc >= 99.5f && bms.soc >= 93.0f)) {
+  } else if (bms.maxCellV >= cfg.cellTaper1V) {
     desiredVoltStage = 1;
     desiredAmp = cfg.midChargeAmp;
     reason = "Yumusatma Modu (Hucre >= " + String(cfg.cellTaper1V, 2) + "V -> 55.2V/" + String(cfg.midChargeAmp) + "A)";
@@ -1407,6 +1518,7 @@ String buildStatusJson() {
   j += "\"pvV\":" + String(inv.pvVoltage, 1) + ",";
   j += "\"pvA\":" + String(inv.pvCurrent, 1) + ",";
   j += "\"pvW\":" + String(inv.pvPowerWatt) + ",";
+  j += "\"batPct\":" + String(inv.invBatPct) + ",";
   j += "\"chgA\":" + String(inv.chgCurrent) + ",";
   j += "\"disA\":" + String(inv.disCurrent) + ",";
   j += "\"sccChg\":" + String(inv.sccChgOn ? "true" : "false") + ",";
@@ -1482,7 +1594,7 @@ String buildStatusJson() {
   j += "\"mBal\":" + String(cfg.autoMonthlyBal ? "true" : "false") + ",";
   j += "\"balDay\":" + String(cfg.balDayOfMonth) + ",";
   j += "\"lastBalM\":" + String(cfg.lastBalMonth) + ",";
-  j += "\"mBalAct\":" + String(monthlyBalActive ? "true" : "false") + "},";
+  j += "\"mBalAct\":" + String((monthlyBalActive || oneTimeFullActive) ? "true" : "false") + "},";
   j += "\"mqtt\":" + String(mqttClient.connected() ? "true" : "false") + ",";
   j += "\"up\":" + String(millis() / 1000);
   j += "}";
@@ -1513,24 +1625,32 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     if (msg == "APPLY_LIFEPO4") {
       applyFullLiFePO4Setup(true);
     } else if (msg == "START_MONTHLY_BAL") {
-      cfg.autoMonthlyBal = true;
-      cfg.lastBalMonth = 0;
-      monthlyBalActive = true;
-      balHoldStartMs = 0;
-      prefs.putBool("mBal", true);
-      prefs.putInt("lastBalM", 0);
+      oneTimeFullActive   = true;
+      oneTimeGridPrepared = false;
+      oneTimeTapered      = false;
+      oneTimeStartMs      = millis();
+      balHoldStartMs      = 0;
+      prefs.putBool("otFull", true);
       forceSmartCheck = true;
-      inv.lastCmdSent = "[APK] Aylik %100 Balans Gunu BASLATILDI";
+      inv.lastCmdSent = "[APK] Tek Seferlik %100 Tam Dolum BASLATILDI";
     } else if (msg == "CANCEL_MONTHLY_BAL") {
-      struct tm tNow;
-      int ym = 202611;
-      if (getLocalTime(&tNow, 20) && tNow.tm_year >= 120) ym = (tNow.tm_year + 1900) * 100 + (tNow.tm_mon + 1);
-      cfg.lastBalMonth = ym;
-      monthlyBalActive = false;
-      balHoldStartMs = 0;
-      prefs.putInt("lastBalM", ym);
+      int pid = currentBalPeriodId();
+      cfg.lastBalMonth    = pid;
+      monthlyBalActive    = false;
+      oneTimeFullActive   = false;
+      oneTimeGridPrepared = false;
+      oneTimeTapered      = false;
+      oneTimeStartMs      = 0;
+      balHoldStartMs      = 0;
+      prefs.putInt("lastBalM", pid);
+      prefs.putBool("otFull", false);
+      sendInverterCommand("PCP03", 700);
+      sendInverterCommand("MUCHGC002", 700);
+      sendInverterCommand("POP02", 700);
+      currentTargetOutputPop = "POP02";
+      currentTargetChgPcp    = "PCP03";
       forceSmartCheck = true;
-      inv.lastCmdSent = "[APK] Aylik %100 Balans IPTAL -> Normal %" + String(cfg.maxSocLimit, 0);
+      inv.lastCmdSent = "[APK] %100 Dolum IPTAL -> Normal %" + String(cfg.maxSocLimit, 0) + " SBU";
     } else if (msg == "RESET_STATS") {
       resetEnergyStore();
       cachedStatsJson = buildStatsJson();
@@ -1675,6 +1795,7 @@ void setup() {
   cfg.autoMonthlyBal = prefs.getBool("mBal", true);
   cfg.balDayOfMonth  = prefs.getInt("balDay", 1);
   cfg.lastBalMonth   = prefs.getInt("lastBalM", 0);
+  oneTimeFullActive  = prefs.getBool("otFull", false);
 
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false); // Anında 2ms tepki süresi - Telefon bağlantısı asla zaman aşımına uğramaz!
@@ -1959,28 +2080,36 @@ void setup() {
     if (server.hasArg("c")) {
       String c = server.arg("c");
       if (c == "START_MONTHLY_BAL") {
-        cfg.autoMonthlyBal = true;
-        cfg.lastBalMonth = 0;
-        monthlyBalActive = true;
-        balHoldStartMs = 0;
-        prefs.putBool("mBal", true);
-        prefs.putInt("lastBalM", 0);
+        oneTimeFullActive   = true;
+        oneTimeGridPrepared = false;
+        oneTimeTapered      = false;
+        oneTimeStartMs      = millis();
+        balHoldStartMs      = 0;
+        prefs.putBool("otFull", true);
         forceSmartCheck = true;
-        inv.lastCmdSent = "[Web] Aylik %100 Balans Gunu BASLATILDI";
-        server.send(200, "application/json", "{\"res\":\"Aylik %100 Balans Baslatildi\"}");
+        inv.lastCmdSent = "[Web] Tek Seferlik %100 Tam Dolum BASLATILDI";
+        server.send(200, "application/json", "{\"res\":\"Tek Seferlik %100 Dolum Baslatildi\"}");
         return;
       }
       if (c == "CANCEL_MONTHLY_BAL") {
-        struct tm tNow;
-        int ym = 202611;
-        if (getLocalTime(&tNow, 20) && tNow.tm_year >= 120) ym = (tNow.tm_year + 1900) * 100 + (tNow.tm_mon + 1);
-        cfg.lastBalMonth = ym;
-        monthlyBalActive = false;
-        balHoldStartMs = 0;
-        prefs.putInt("lastBalM", ym);
+        int pid = currentBalPeriodId();
+        cfg.lastBalMonth    = pid;
+        monthlyBalActive    = false;
+        oneTimeFullActive   = false;
+        oneTimeGridPrepared = false;
+        oneTimeTapered      = false;
+        oneTimeStartMs      = 0;
+        balHoldStartMs      = 0;
+        prefs.putInt("lastBalM", pid);
+        prefs.putBool("otFull", false);
+        sendInverterCommand("PCP03", 700);
+        sendInverterCommand("MUCHGC002", 700);
+        sendInverterCommand("POP02", 700);
+        currentTargetOutputPop = "POP02";
+        currentTargetChgPcp    = "PCP03";
         forceSmartCheck = true;
-        inv.lastCmdSent = "[Web] Aylik %100 Balans IPTAL -> Normal %" + String(cfg.maxSocLimit, 0);
-        server.send(200, "application/json", "{\"res\":\"Aylik Balans Iptal Edildi\"}");
+        inv.lastCmdSent = "[Web] %100 Dolum IPTAL -> Normal %" + String(cfg.maxSocLimit, 0) + " SBU";
+        server.send(200, "application/json", "{\"res\":\"%100 Dolum Iptal Edildi\"}");
         return;
       }
       if (c.startsWith("BMS:")) {
