@@ -980,6 +980,8 @@ String applyFullLiFePO4Setup(bool forceWrite = false) {
     setIfNeeded(true, "PSDV45.0");
     setIfNeeded(true, "PBCV46.0");
     setIfNeeded(true, "PBDV53.0");
+    cfg.gridChargeAmp = 10;
+    prefs.putInt("gridA", 10);
     setIfNeeded(true, "MUCHGC010");
   }
 
@@ -1013,6 +1015,13 @@ String setInverterVoltages(float targetBulk, float targetFloat) {
     r2 = sendInverterCommand(String(bCmd), 800);
   }
   return r1 + "/" + r2;
+}
+
+// Prog 11 (Şebeke Şarj Akımı) için 2A-80A MUCHGC komut biçimlendirici
+String formatMuchgcCmd(int amp) {
+  char buf[16];
+  snprintf(buf, sizeof(buf), "MUCHGC%03d", constrain(amp, 2, 80));
+  return String(buf);
 }
 
 // 5.5kW Voltronic PI30 için doğrulanan 10A-110A şarj akımı gönderici (MNCHGC0xxx + MCHGCxxx yedek)
@@ -1141,7 +1150,7 @@ void runSmartBmsControl() {
       if (inv.pvPowerWatt < 800) {
         sendInverterCommand("POP00", 700);
         sendInverterCommand("PCP02", 700);
-        sendInverterCommand("MUCHGC010", 700);
+        sendInverterCommand(formatMuchgcCmd(max(10, cfg.gridChargeAmp)), 700);
         setInverterChargeAmp(40);
         currentTargetOutputPop = "POP00";
         currentTargetChgPcp    = "PCP02";
@@ -1163,7 +1172,7 @@ void runSmartBmsControl() {
     // Hücre >= 3.45V olunca 10A hassas balans hızına düşür (BMS 3.55V/3.60V OVP'ye asla çarpmaz!)
     if (!oneTimeTapered && bms.maxCellV >= 3.45f) {
       setInverterVoltages(55.6f, 55.2f);
-      sendInverterCommand("MUCHGC010", 700);
+      sendInverterCommand(formatMuchgcCmd(cfg.gridChargeAmp), 700);
       setInverterChargeAmp(10);
       currentTargetChargeAmp = 10;
       oneTimeTapered = true;
@@ -1201,7 +1210,7 @@ void runSmartBmsControl() {
 
       // Şebeke şarjını kapat, SBU (Akü/Solar) moduna dön ve normal %90 üst sınır korumasına bırak!
       sendInverterCommand("PCP03", 700);
-      sendInverterCommand("MUCHGC010", 700);
+      sendInverterCommand(formatMuchgcCmd(cfg.gridChargeAmp), 700);
       sendInverterCommand("PSDV46.0", 700);
       sendInverterCommand("PBCV48.0", 700);
       sendInverterCommand("PBDV53.0", 700);
@@ -1312,8 +1321,7 @@ void runSmartBmsControl() {
   bool urgentCellEmerg    = (bms.maxCellV >= cfg.cellEmergV && currentTargetChargeAmp > cfg.balChargeAmp);
   bool urgentLowGrid      = (!invReallyInUtl && lowBatCond && popRetryReady);
   bool urgentEmergChg     = (emergChgCond && (!emergGridChgActive || (invSet.valid && invSet.chgPrio != 2)) && pcpRetryReady);
-  bool needGrid10A        = (invSet.valid && invSet.gridChgA != 10 && pcpRetryReady);
-  bool urgentAction       = thermalEscalated || urgentLowGrid || urgentEmergChg || needGrid10A || urgentSocOrCellCap || urgentCellSoften || urgentCellEmerg;
+  bool urgentAction       = thermalEscalated || urgentLowGrid || urgentEmergChg || urgentSocOrCellCap || urgentCellSoften || urgentCellEmerg;
 
   // EEPROM koruması: Sadece rutin yumuşak geçişlerde 30 sn bekle; kritik olaylarda ve kullanıcı ayarında 0ms ANINDA çalıştır!
   if (!urgentAction && !forceSmartCheck && (millis() - lastInverterCmdMs < 30000)) return;
@@ -1351,44 +1359,33 @@ void runSmartBmsControl() {
     }
   }
 
-  // --- KATMAN 3: ACİL ŞEBEKE DESTEK ŞARJI (ACK Doğrulamalı + 10A Destek / Bitince OSO + 2A Koruma) ---
+  // --- KATMAN 3: ACİL ŞEBEKE DESTEK ŞARJI (ACK Doğrulamalı + Varsayılan 10A / Kullanıcının Seçtiği Prog 11 Akımına Saygılı) ---
   if (emergChgCond) {
     bool needPcp2 = !emergGridChgActive || (invSet.valid && invSet.chgPrio != 2);
     if (needPcp2 && pcpRetryReady) {
       lastPcpAttemptMs = millis();
+      int eAmp = max(10, cfg.gridChargeAmp);
       String r1 = sendInverterCommand("PCP02", 800);
-      String r2 = sendInverterCommand("MUCHGC010", 800);
+      String r2 = sendInverterCommand(formatMuchgcCmd(eAmp), 800);
       if (r1.indexOf("ACK") >= 0) {
         emergGridChgActive = true;
         currentTargetChgPcp = "PCP02";
-        if (invSet.valid) { invSet.chgPrio = 2; if (r2.indexOf("ACK") >= 0) invSet.gridChgA = 10; }
+        if (invSet.valid) { invSet.chgPrio = 2; if (r2.indexOf("ACK") >= 0) invSet.gridChgA = eAmp; }
         forceQpiriRefresh = true;
-        inv.lastCmdSent = "PCP02+10A [Acil Sebeke Sarji ACIK] " + r1 + "/" + r2;
+        inv.lastCmdSent = "PCP02+" + String(eAmp) + "A [Acil Sebeke Sarji ACIK] " + r1 + "/" + r2;
         lastInverterCmdMs = millis();
       }
     }
   } else if (emergGridChgActive && bms.soc >= cfg.socGridChgOff && bms.minCellV >= 3.18f && pcpRetryReady) {
     lastPcpAttemptMs = millis();
     String r1 = sendInverterCommand("PCP03", 800);
-    String r2 = sendInverterCommand("MUCHGC010", 800);
+    String r2 = sendInverterCommand(formatMuchgcCmd(cfg.gridChargeAmp), 800);
     if (r1.indexOf("ACK") >= 0) {
       emergGridChgActive = false;
       currentTargetChgPcp = "PCP03";
-      if (invSet.valid) { invSet.chgPrio = 3; if (r2.indexOf("ACK") >= 0) invSet.gridChgA = 10; }
+      if (invSet.valid) { invSet.chgPrio = 3; if (r2.indexOf("ACK") >= 0) invSet.gridChgA = cfg.gridChargeAmp; }
       forceQpiriRefresh = true;
-      inv.lastCmdSent = "PCP03+10A [Acil Sarj Tamam -> OSO] " + r1 + "/" + r2;
-      lastInverterCmdMs = millis();
-    }
-  }
-
-  // Şebeke şarj akımını (Prog 11) her zaman 10A (MUCHGC010) olarak sabit tut!
-  if (invSet.valid && invSet.gridChgA != 10 && pcpRetryReady) {
-    lastPcpAttemptMs = millis();
-    String rg = sendInverterCommand("MUCHGC010", 800);
-    if (rg.indexOf("ACK") >= 0) {
-      invSet.gridChgA = 10;
-      forceQpiriRefresh = true;
-      inv.lastCmdSent = "MUCHGC010 [Sebeke Sarji Sabit 10A] -> " + rg;
+      inv.lastCmdSent = "PCP03+" + String(cfg.gridChargeAmp) + "A [Acil Sarj Tamam -> OSO] " + r1 + "/" + r2;
       lastInverterCmdMs = millis();
     }
   }
@@ -1700,7 +1697,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
       prefs.putInt("lastBalM", pid);
       prefs.putBool("otFull", false);
       sendInverterCommand("PCP03", 700);
-      sendInverterCommand("MUCHGC010", 700);
+      sendInverterCommand(formatMuchgcCmd(cfg.gridChargeAmp), 700);
       sendInverterCommand("POP02", 700);
       currentTargetOutputPop = "POP02";
       currentTargetChgPcp    = "PCP03";
@@ -1728,6 +1725,11 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
           } else if (msg.startsWith("PCP0") && msg.length() == 5) {
             currentTargetChgPcp = msg;
             if (invSet.valid) invSet.chgPrio = msg.substring(3).toInt();
+          } else if (msg.startsWith("MUCHGC") && msg.length() >= 8) {
+            int uAmp = constrain(msg.substring(6).toInt(), 2, 80);
+            cfg.gridChargeAmp = uAmp;
+            prefs.putInt("gridA", uAmp);
+            if (invSet.valid) invSet.gridChgA = uAmp;
           }
         }
       }
@@ -1851,6 +1853,7 @@ void setup() {
   cfg.maxChargeAmp  = prefs.getInt("maxA", 100);
   cfg.midChargeAmp  = prefs.getInt("midA", 40);
   cfg.balChargeAmp  = prefs.getInt("balA", 10);
+  cfg.gridChargeAmp = prefs.getInt("gridA", 10);
   cfg.bulkVoltage   = prefs.getFloat("bulkV", 56.8f);
   cfg.floatVoltage  = prefs.getFloat("floatV", 56.0f);
   cfg.invTempWarn   = prefs.getInt("tWarn", 65);
@@ -2167,7 +2170,7 @@ void setup() {
         prefs.putInt("lastBalM", pid);
         prefs.putBool("otFull", false);
         sendInverterCommand("PCP03", 700);
-        sendInverterCommand("MUCHGC010", 700);
+        sendInverterCommand(formatMuchgcCmd(cfg.gridChargeAmp), 700);
         sendInverterCommand("POP02", 700);
         currentTargetOutputPop = "POP02";
         currentTargetChgPcp    = "PCP03";
@@ -2195,6 +2198,11 @@ void setup() {
           } else if (c.startsWith("PCP0") && c.length() == 5) {
             currentTargetChgPcp = c;
             if (invSet.valid) invSet.chgPrio = c.substring(3).toInt();
+          } else if (c.startsWith("MUCHGC") && c.length() >= 8) {
+            int uAmp = constrain(c.substring(6).toInt(), 2, 80);
+            cfg.gridChargeAmp = uAmp;
+            prefs.putInt("gridA", uAmp);
+            if (invSet.valid) invSet.gridChgA = uAmp;
           }
         }
       }
