@@ -375,6 +375,12 @@ void pollInverterSettings() {
     invSet.outPrio   = (int)p[16];
     invSet.chgPrio   = (int)p[17];
     invSet.backBatV  = p[22];
+    if (invSet.outPrio >= 0 && invSet.outPrio <= 2) {
+      currentTargetOutputPop = "POP0" + String(invSet.outPrio);
+    }
+    if (invSet.chgPrio >= 0 && invSet.chgPrio <= 3) {
+      currentTargetChgPcp = "PCP0" + String(invSet.chgPrio);
+    }
   }
   String qf = sendInverterCommand("QFLAG", 500);
   if (qf.startsWith("(") && qf.length() >= 4) {
@@ -1195,6 +1201,7 @@ void runSmartBmsControl() {
       // Şebeke şarjını kapat, SBU (Akü/Solar) moduna dön ve normal %90 üst sınır korumasına bırak!
       sendInverterCommand("PCP03", 700);
       sendInverterCommand("MUCHGC002", 700);
+      sendInverterCommand("PSDV46.0", 700);
       sendInverterCommand("PBCV48.0", 700);
       sendInverterCommand("PBDV53.0", 700);
       sendInverterCommand("POP02", 700);
@@ -1287,18 +1294,89 @@ void runSmartBmsControl() {
   float effMaxSoc = monthlyBalActive ? 100.0f : cfg.maxSocLimit;
 
   // Kritik durum tespiti: %90 kesme, hücre >=3.45V/3.51V/3.55V freni, <=%20 veya <=3.05V şebekeye geçiş ve termalde 0ms ANINDA müdahale!
+  static uint32_t lastPopAttemptMs = 0;
+  static uint32_t lastPcpAttemptMs = 0;
+  bool invReallyInUtl = invSet.valid ? (invSet.outPrio == 0) : (currentTargetOutputPop == "POP00");
+  bool invReallyInSbu = invSet.valid ? (invSet.outPrio == 2) : (currentTargetOutputPop == "POP02");
+  bool popRetryReady  = (lastPopAttemptMs == 0) || (millis() - lastPopAttemptMs >= 8000);
+  bool pcpRetryReady  = (lastPcpAttemptMs == 0) || (millis() - lastPcpAttemptMs >= 8000);
+
   bool lowBatCond         = (bms.soc <= cfg.socToGrid) ||
                             (bms.minCellV > 1.5f && bms.minCellV <= 3.05f) ||
                             (bms.totalVoltage > 30.0f && bms.totalVoltage <= 49.0f);
+  bool emergChgCond       = (bms.soc <= cfg.socGridChgOn) ||
+                            (bms.minCellV > 1.5f && bms.minCellV <= 2.90f);
   bool urgentSocOrCellCap = (!socCapActive && effMaxSoc < 99.5f && (bms.soc >= effMaxSoc || bms.maxCellV >= 3.51f));
   bool urgentCellSoften   = (chargeVoltStage == 0 && bms.maxCellV >= cfg.cellTaper1V);
   bool urgentCellEmerg    = (bms.maxCellV >= cfg.cellEmergV && currentTargetChargeAmp > cfg.balChargeAmp);
-  bool urgentLowGrid      = (currentTargetOutputPop != "POP00" && lowBatCond);
-  bool urgentAction       = thermalEscalated || urgentSocOrCellCap || urgentCellSoften || urgentCellEmerg || urgentLowGrid;
+  bool urgentLowGrid      = (!invReallyInUtl && lowBatCond && popRetryReady);
+  bool urgentEmergChg     = (emergChgCond && (!emergGridChgActive || (invSet.valid && invSet.chgPrio != 2)) && pcpRetryReady);
+  bool urgentAction       = thermalEscalated || urgentLowGrid || urgentEmergChg || urgentSocOrCellCap || urgentCellSoften || urgentCellEmerg;
 
   // EEPROM koruması: Sadece rutin yumuşak geçişlerde 30 sn bekle; kritik olaylarda ve kullanıcı ayarında 0ms ANINDA çalıştır!
   if (!urgentAction && !forceSmartCheck && (millis() - lastInverterCmdMs < 30000)) return;
   forceSmartCheck = false;
+
+  // --- KATMAN 2 (ÖNCELİKLİ DEŞARJ GÜVENLİĞİ): CANLI QPIRI DOĞRULAMALI & TEKRAR DENEMELİ ŞEBEKE / AKÜ GEÇİŞİ ---
+  bool enterGridNow = lowBatCond;
+  bool realSolarChg = (inv.pvPowerWatt >= 150) || (!inv.acChgOn && bms.current >= 2.5f);
+  bool readyForBat  = (bms.soc >= cfg.socToBattery) &&
+                      (bms.minCellV >= 3.25f) &&
+                      (realSolarChg || bms.minCellV >= 3.31f);
+
+  String targetPop = "";
+  if (enterGridNow && !invReallyInUtl) {
+    targetPop = "POP00";
+  } else if (!enterGridNow && readyForBat && !invReallyInSbu) {
+    targetPop = "POP02";
+  }
+
+  if (targetPop.length() > 0 && popRetryReady) {
+    lastPopAttemptMs = millis();
+    String r = sendInverterCommand(targetPop, 900);
+    if (r.indexOf("ACK") >= 0) {
+      currentTargetOutputPop = targetPop;
+      if (invSet.valid) invSet.outPrio = (targetPop == "POP00") ? 0 : 2;
+      invReallyInUtl = (targetPop == "POP00");
+      invReallyInSbu = (targetPop == "POP02");
+      forceQpiriRefresh = true;
+      inv.lastCmdSent = targetPop + (targetPop == "POP00" ? " [Dusuk Pil/Hucre->Sebeke] " : " [Gercek Dolum->Aku/SBU] ") + r;
+      lastInverterCmdMs = millis();
+    } else {
+      forceQpiriRefresh = true;
+      inv.lastCmdSent = targetPop + " [ACK Bekleniyor - 8sn Sonra Tekrar] -> " + (r.length() ? r : "TIMEOUT");
+    }
+  }
+
+  // --- KATMAN 3: ACİL ŞEBEKE DESTEK ŞARJI (ACK Doğrulamalı + 10A Destek / Bitince OSO + 2A Koruma) ---
+  if (emergChgCond) {
+    bool needPcp2 = !emergGridChgActive || (invSet.valid && invSet.chgPrio != 2);
+    if (needPcp2 && pcpRetryReady) {
+      lastPcpAttemptMs = millis();
+      String r1 = sendInverterCommand("PCP02", 800);
+      String r2 = sendInverterCommand("MUCHGC010", 800);
+      if (r1.indexOf("ACK") >= 0) {
+        emergGridChgActive = true;
+        currentTargetChgPcp = "PCP02";
+        if (invSet.valid) { invSet.chgPrio = 2; if (r2.indexOf("ACK") >= 0) invSet.gridChgA = 10; }
+        forceQpiriRefresh = true;
+        inv.lastCmdSent = "PCP02+10A [Acil Sebeke Sarji ACIK] " + r1 + "/" + r2;
+        lastInverterCmdMs = millis();
+      }
+    }
+  } else if (emergGridChgActive && bms.soc >= cfg.socGridChgOff && bms.minCellV >= 3.18f && pcpRetryReady) {
+    lastPcpAttemptMs = millis();
+    String r1 = sendInverterCommand("PCP03", 800);
+    String r2 = sendInverterCommand("MUCHGC002", 800);
+    if (r1.indexOf("ACK") >= 0) {
+      emergGridChgActive = false;
+      currentTargetChgPcp = "PCP03";
+      if (invSet.valid) { invSet.chgPrio = 3; if (r2.indexOf("ACK") >= 0) invSet.gridChgA = 2; }
+      forceQpiriRefresh = true;
+      inv.lastCmdSent = "PCP03+2A [Acil Sarj Tamam -> OSO] " + r1 + "/" + r2;
+      lastInverterCmdMs = millis();
+    }
+  }
 
   // --- KATMAN 0: %90 ÜST SINIR VEYA HÜCRE >= 3.51V EMNİYET KESMESİ (AŞAMA 3: 52.8V / 0A DURDUR!) ---
   bool hitSocCap  = (effMaxSoc < 99.5f && bms.soc >= effMaxSoc);
@@ -1396,7 +1474,13 @@ void runSmartBmsControl() {
     reason = "TERMAL KISMA-1 (Inv " + String(inv.invTemp) + "C -> " + String(desiredAmp) + "A)";
   }
 
-  smartStatusMsg = reason;
+  if (invReallyInUtl && !readyForBat && inv.pvPowerWatt < 150) {
+    smartStatusMsg = emergGridChgActive
+      ? ("ACIL SEBEKE DESTEK SARJI (Pil %" + String(bms.soc, 1) + " -> %" + String(cfg.socGridChgOff, 0) + " Hedef)")
+      : ("SEBEKE KORUMA MODU (Pil %" + String(bms.soc, 1) + " • Min " + String(bms.minCellV, 2) + "V -> Sabah Gunes Bekleniyor)");
+  } else {
+    smartStatusMsg = reason;
+  }
 
   if (desiredAmp != currentTargetChargeAmp || (invSet.valid && invSet.maxChgA != (((desiredAmp + 5) / 10) * 10))) {
     String usedCmd;
@@ -1406,51 +1490,6 @@ void runSmartBmsControl() {
     inv.lastCmdSent = usedCmd + " [" + reason + "] -> " + r;
     lastInverterCmdMs = millis();
     return;
-  }
-
-  // --- KATMAN 2: GERÇEK % SoC + HÜCRE VOLTAJIYLA GEL-GİT YAPMAYAN ŞEBEKE / AKÜ GEÇİŞİ ---
-  // Kışın BMS % sayacı yukarı kaysa bile hücre <=3.05V (veya paket <=49.0V) olunca şebekeye geçer;
-  // Gece yük kalkınca oluşan boşta voltaj zıplamasına (3.15V) aldanmaz, gerçek şarj (>=3.24V & güneş/akım) bekler!
-  String desiredPop = currentTargetOutputPop;
-  bool enterGridNow = (bms.soc <= cfg.socToGrid) ||
-                      (bms.minCellV > 1.5f && bms.minCellV <= 3.05f) ||
-                      (bms.totalVoltage > 30.0f && bms.totalVoltage <= 49.0f);
-  bool realSolarChg = (inv.pvPowerWatt >= 150) || (!inv.acChgOn && bms.current >= 2.5f);
-  bool readyForBat  = (bms.soc >= cfg.socToBattery) &&
-                      (bms.minCellV >= 3.25f) &&
-                      (realSolarChg || bms.minCellV >= 3.31f);
-  if (enterGridNow) {
-    desiredPop = "POP00"; // Şebekeye (Utility) geç ve sabah gerçek doluma kadar koru
-  } else if (readyForBat) {
-    desiredPop = "POP02"; // Gerçek dolum sağlandı -> SBU (Akü + Güneş) moduna dön
-  }
-
-  if (desiredPop.length() > 0 && desiredPop != currentTargetOutputPop) {
-    String r = sendInverterCommand(desiredPop, 800);
-    currentTargetOutputPop = desiredPop;
-    forceQpiriRefresh = true;
-    inv.lastCmdSent = desiredPop + (desiredPop == "POP00" ? " [Dusuk Pil/Hucre->Sebeke] " : " [Gercek Dolum->Aku/SBU] ") + r;
-    lastInverterCmdMs = millis();
-    return;
-  }
-
-  // --- KATMAN 3: ACİL ŞEBEKE DESTEK ŞARJI (Sadece kritik düşük pilde devreye girer; kullanıcının manuel CSO/OSO ayarına dokunmaz!) ---
-  if (bms.soc <= cfg.socGridChgOn || (bms.minCellV > 1.5f && bms.minCellV <= 2.90f)) {
-    if (!emergGridChgActive || currentTargetChgPcp != "PCP02") {
-      String r = sendInverterCommand("PCP02", 800);
-      emergGridChgActive = true;
-      currentTargetChgPcp = "PCP02";
-      forceQpiriRefresh = true;
-      inv.lastCmdSent = "PCP02 [Acil Sebeke Sarji ACIK] " + r;
-      lastInverterCmdMs = millis();
-    }
-  } else if (emergGridChgActive && bms.soc >= cfg.socGridChgOff && bms.minCellV >= 3.18f) {
-    String r = sendInverterCommand("PCP03", 800);
-    emergGridChgActive = false;
-    currentTargetChgPcp = "PCP03";
-    forceQpiriRefresh = true;
-    inv.lastCmdSent = "PCP03 [Acil Sarj Tamam -> OSO] " + r;
-    lastInverterCmdMs = millis();
   }
 }
 
@@ -1666,6 +1705,15 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
         r = setInverterChargeAmp(ampVal, &used);
       } else {
         r = sendInverterCommand(msg, 800);
+        if (r.indexOf("ACK") >= 0) {
+          if (msg.startsWith("POP0") && msg.length() == 5) {
+            currentTargetOutputPop = msg;
+            if (invSet.valid) invSet.outPrio = msg.substring(3).toInt();
+          } else if (msg.startsWith("PCP0") && msg.length() == 5) {
+            currentTargetChgPcp = msg;
+            if (invSet.valid) invSet.chgPrio = msg.substring(3).toInt();
+          }
+        }
       }
       inv.lastCmdSent = "[APK] " + used + " -> " + r;
     }
@@ -2124,6 +2172,15 @@ void setup() {
         r = setInverterChargeAmp(ampVal, &used);
       } else {
         r = sendInverterCommand(c);
+        if (r.indexOf("ACK") >= 0) {
+          if (c.startsWith("POP0") && c.length() == 5) {
+            currentTargetOutputPop = c;
+            if (invSet.valid) invSet.outPrio = c.substring(3).toInt();
+          } else if (c.startsWith("PCP0") && c.length() == 5) {
+            currentTargetChgPcp = c;
+            if (invSet.valid) invSet.chgPrio = c.substring(3).toInt();
+          }
+        }
       }
       inv.lastCmdSent = used + " -> " + r;
       forceQpiriRefresh = true; // HTTP yanıtını bekletmeden arka planda yenile (~150ms milisaniyelik tepki!)
