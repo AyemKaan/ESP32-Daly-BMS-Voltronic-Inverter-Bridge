@@ -75,7 +75,8 @@ const char INDEX_HTML[] PROGMEM = R"HTMLEND(
   .edit-tag{font-size:11px;font-weight:800;color:#38bdf8;background:#132744;padding:5px 9px;border-radius:8px;border:1px solid #0284c755;white-space:nowrap}
 
   /* Tıklayınca Açılan Ayrıntı Sekmeleri (Accordion Tabs) */
-  .dtabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:9px}
+  .dtabs{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-top:9px}
+  @media(min-width:520px){.dtabs{grid-template-columns:repeat(4,1fr)}}
   .dtab-btn{padding:8px 6px;border-radius:9px;border:1px solid var(--border);background:var(--card2);color:#cbd5e1;font-size:11.5px;font-weight:700;cursor:pointer;text-align:center;transition:.15s}
   .dtab-btn.act{background:#172a46;color:#38bdf8;border-color:#38bdf8}
   .dpanel{display:none;margin-top:9px;padding-top:9px;border-top:1px solid var(--border)}
@@ -242,15 +243,52 @@ const char INDEX_HTML[] PROGMEM = R"HTMLEND(
       <div>
         <div class="stxt" id="smartMsg">Otomasyon Hazır</div>
         <div class="ssub"><span id="actVoltAmp">Hedef: --.-V • --A</span> • <span id="lastCmd">Son: ---</span></div>
+        <div class="ssub" id="aiQuickLine" style="color:#38bdf8;font-weight:600;margin-top:3px" onclick="event.stopPropagation();toggleDetail('ai')">🧠 Batarya analizi hesaplanıyor...</div>
       </div>
       <span class="edit-tag" id="capQuickTag">⚙️ %90 Ayarla ▸</span>
     </div>
 
     <!-- AYRINTI SEKMELERİ (Basınca Açılır, Tekrar Basınca Kapanır!) -->
     <div class="dtabs">
+      <button id="dtab_ai"    class="dtab-btn" onclick="toggleDetail('ai')">🧠 Pil Analiz</button>
       <button id="dtab_cells" class="dtab-btn" onclick="toggleDetail('cells')">🔢 16 Hücre Voltajı</button>
       <button id="dtab_inv"   class="dtab-btn" onclick="toggleDetail('inv')">⚡ İnverter Ayrıntı</button>
       <button id="dtab_bms"   class="dtab-btn" onclick="toggleDetail('bms')">🛡️ BMS Koruma</button>
+    </div>
+
+    <!-- Ayrıntı Paneli 0: Otonom Batarya Sağlığı & Geçiş Tahmini -->
+    <div id="dpanel_ai" class="dpanel">
+      <div class="sgrid4">
+        <div class="scard">
+          <div class="sl">❤️ Pil Sağlığı (SoH)</div>
+          <div class="sv" style="color:#34d399" id="aiSoh">%--</div>
+          <div class="ss" id="aiSohSub">Hesaplanıyor...</div>
+        </div>
+        <div class="scard">
+          <div class="sl">⚡ İç Direnç (25°C)</div>
+          <div class="sv" style="color:#38bdf8" id="aiRint">-- mΩ</div>
+          <div class="ss" id="aiRintSub">Plato Fark: -- mV</div>
+        </div>
+        <div class="scard">
+          <div class="sl">🔄 Döngü Verimi</div>
+          <div class="sv" style="color:#fbbf24" id="aiEff">%--</div>
+          <div class="ss" id="aiEffSub">7g: -- / -- kWh</div>
+        </div>
+        <div class="scard">
+          <div class="sl">🔍 Hücre Takibi</div>
+          <div class="sv" style="color:#c084fc;font-size:12.5px;margin-top:5px" id="aiWeak">Alt: H- • Üst: H-</div>
+          <div class="ss" id="aiWeakSub">Canlı izleniyor</div>
+        </div>
+      </div>
+      <div class="row"><span>🔌 Şebekeye Geçiş Tahmini</span><strong id="aiToGrid" style="color:#fbbf24;text-align:right">---</strong></div>
+      <div class="row"><span>🔋 Aküye (SBU) Dönüş</span><strong id="aiToBat" style="color:#34d399;text-align:right">---</strong></div>
+      <div class="row"><span>☀️ Şarj &amp; Dolum Tahmini</span><strong id="aiChgEta" style="color:#38bdf8;text-align:right">---</strong></div>
+      <div class="row"><span>⚡ Kullanılabilir / Doluma Kalan</span><strong id="aiEnergyRem" style="text-align:right">---</strong></div>
+      <div class="row"><span>📅 Sonraki %100 Balans</span><strong id="aiNextBal" style="text-align:right">---</strong></div>
+      <div style="background:#0b1528;border:1px solid #1e3a5f;border-radius:10px;padding:9px 11px;margin-top:8px;font-size:11.8px;line-height:1.45;color:#e2e8f0">
+        <div style="font-size:10.5px;color:#38bdf8;font-weight:800;margin-bottom:3px">🧠 ESP32 OTONOM BATARYA ARAŞTIRMA &amp; SAĞLIK RAPORU</div>
+        <div id="aiAdvice">Veriler toplanıyor...</div>
+      </div>
     </div>
 
     <!-- Ayrıntı Paneli 1: 16 Hücre -->
@@ -623,7 +661,7 @@ function openSettingsTab(tabKey){
 
 function toggleDetail(key){
   openDetailKey = (openDetailKey === key) ? '' : key;
-  ['cells','inv','bms'].forEach(k => {
+  ['ai','cells','inv','bms'].forEach(k => {
     document.getElementById('dtab_' + k).className   = (k === openDetailKey) ? 'dtab-btn act' : 'dtab-btn';
     document.getElementById('dpanel_' + k).className = (k === openDetailKey) ? 'dpanel show' : 'dpanel';
   });
@@ -676,7 +714,7 @@ async function pollLocalStats(){
 }
 
 function renderData(d){
-  const b = d.bms || {}, bs = d.bmsSet || {}, i = d.inv || {}, s = d.set || {}, c = d.cfg || {};
+  const b = d.bms || {}, bs = d.bmsSet || {}, i = d.inv || {}, s = d.set || {}, c = d.cfg || {}, ai = d.ai || {};
   curSet = s;
   curBms = b;
   document.getElementById('subInfo').innerText = '10×550W • 280Ah LiFePO4 • Son: ' + new Date().toLocaleTimeString('tr-TR');
@@ -791,6 +829,25 @@ function renderData(d){
 
   document.getElementById('smartMsg').innerText = i.smart || 'Aktif';
   document.getElementById('lastCmd').innerText  = 'Son: ' + (i.lastCmd || '---');
+  if(ai && ai.soh !== undefined){
+    document.getElementById('aiQuickLine').innerText = ai.quick || 'Batarya analizi aktif';
+    const sohEl = document.getElementById('aiSoh');
+    sohEl.innerText = '%' + Number(ai.soh).toFixed(1);
+    sohEl.style.color = (ai.soh >= 90) ? '#34d399' : ((ai.soh >= 82) ? '#fbbf24' : '#f87171');
+    document.getElementById('aiSohSub').innerText    = (ai.grade||'İyi') + ' • ~' + Number(ai.estAh||280).toFixed(0) + ' Ah';
+    document.getElementById('aiRint').innerText      = Number(ai.rInt||0).toFixed(1) + ' mΩ';
+    document.getElementById('aiRintSub').innerText   = 'Plato Fark: ~' + Number(ai.pDiff||0).toFixed(1) + ' mV';
+    document.getElementById('aiEff').innerText       = '%' + Number(ai.eff||94).toFixed(1);
+    document.getElementById('aiEffSub').innerText    = '7g: ☀️' + Number(ai.pv7d||0).toFixed(1) + ' / 🏠' + Number(ai.ld7d||0).toFixed(1) + ' kWh';
+    document.getElementById('aiWeak').innerText      = 'Alt: H' + (ai.wLow||'-') + ' • Üst: H' + (ai.wHi||'-');
+    document.getElementById('aiWeakSub').innerText   = (ai.wLowCnt > 0) ? (ai.wLowCnt + ' örnek analiz edildi') : 'Canlı izleniyor';
+    document.getElementById('aiToGrid').innerText    = ai.toGrid || '---';
+    document.getElementById('aiToBat').innerText     = ai.toBat || '---';
+    document.getElementById('aiChgEta').innerText    = ai.chgEta || '---';
+    document.getElementById('aiEnergyRem').innerText = 'Depo: ' + Number(ai.uKwh||0).toFixed(2) + ' kWh • Hedefe: +' + Number(ai.nKwh||0).toFixed(2) + ' kWh';
+    document.getElementById('aiNextBal').innerText   = ai.nextBal || '---';
+    document.getElementById('aiAdvice').innerText    = ai.advice || 'Veriler toplanıyor...';
+  }
   document.getElementById('roInvCur').innerText = (i.chgA||0) + ' A Şarj / ' + (i.disA||0) + ' A Deşarj';
   if(i.igbtT !== undefined){
     const sccExtra = (i.mpptT && Number(i.mpptT) > 0) ? ` (MPPT NTC:${i.mpptT})` : '';

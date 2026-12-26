@@ -20,6 +20,7 @@
 #include <PubSubClient.h>
 #include "secrets.h"
 #include "energy_stats.h"
+#include "battery_analytics.h"
 
 // ======================= 1. WI-FI VE AĞ AYARLARI =======================
 // Kişisel Wi-Fi ve MQTT bilgilerinizi "secrets.h" dosyasına yazın (örnek: secrets.example.h)
@@ -1634,6 +1635,7 @@ String buildStatusJson() {
   j += "\"balDay\":" + String(cfg.balDayOfMonth) + ",";
   j += "\"lastBalM\":" + String(cfg.lastBalMonth) + ",";
   j += "\"mBalAct\":" + String((monthlyBalActive || oneTimeFullActive) ? "true" : "false") + "},";
+  appendBatteryAnalyticsJson(j);
   j += "\"mqtt\":" + String(mqttClient.connected() ? "true" : "false") + ",";
   j += "\"up\":" + String(millis() / 1000);
   j += "}";
@@ -2243,6 +2245,7 @@ void setup() {
   // Kablosuz (Wi-Fi üzerinden) Yazılım Güncelleme (Bir daha USB veya BOOT tuşu gerekmez!)
   server.on("/update", HTTP_POST, []() {
     saveEnergyStore(); // Yeniden başlamadan önce son kWh sayaçlarını NVS Flash'a kaydet!
+    saveBatteryAnalytics(true);
     server.sendHeader("Connection", "close");
     server.send(200, "text/plain", (Update.hasError()) ? "FAIL" : "OK");
     delay(500);
@@ -2261,11 +2264,12 @@ void setup() {
   invMutex  = xSemaphoreCreateMutex();
   jsonMutex = xSemaphoreCreateMutex();
   initEnergyStore();
+  initBatteryAnalytics();
   cachedStatusJson = buildStatusJson();
   cachedStatsJson  = buildStatsJson();
 
   mqttClient.setServer(MQTT_BROKER, MQTT_PORT);
-  mqttClient.setBufferSize(4096);
+  mqttClient.setBufferSize(5120);
   mqttClient.setCallback(mqttCallback);
 
   server.begin();
@@ -2301,6 +2305,14 @@ void setup() {
                           inv.workMode.indexOf("(L)") >= 0,
                           bms.connected, bms.totalVoltage, bms.current);
         runSmartBmsControl(); // Q1 gerçek ısı + BMS verisiyle 0ms beklemesiz ANINDA müdahale!
+        updateBatteryAnalytics(
+          bms.connected, bms.totalVoltage, bms.current, bms.soc, bmsSet.valid ? bmsSet.ratedAh : 280.0f,
+          bms.maxCellV, bms.maxCellNum, bms.minCellV, bms.minCellNum, bms.cellDiffMv, bms.tempMax, bms.cycles,
+          inv.connected, inv.pvPowerWatt, inv.acLoadWatt,
+          inv.workMode.indexOf("(L)") >= 0, inv.acChgOn, invSet.valid ? invSet.outPrio : 2,
+          cfg.socToGrid, cfg.socToBattery, (monthlyBalActive || oneTimeFullActive) ? 100.0f : cfg.maxSocLimit,
+          socCapActive, emergGridChgActive, (monthlyBalActive || oneTimeFullActive)
+        );
         lastInvPollMs = millis();
       }
       String fresh = buildStatusJson();
@@ -2313,7 +2325,7 @@ void setup() {
       maintainMqtt();
       vTaskDelay(pdMS_TO_TICKS(15));
     }
-  }, "BmsInvWorker", 8192, nullptr, 1, nullptr, 0);
+  }, "BmsInvWorker", 12288, nullptr, 1, nullptr, 0);
 }
 
 void loop() {
