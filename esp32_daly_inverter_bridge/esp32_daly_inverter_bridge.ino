@@ -1141,7 +1141,7 @@ void runSmartBmsControl() {
       if (inv.pvPowerWatt < 800) {
         sendInverterCommand("POP00", 700);
         sendInverterCommand("PCP02", 700);
-        sendInverterCommand("MUCHGC030", 700);
+        sendInverterCommand("MUCHGC010", 700);
         setInverterChargeAmp(40);
         currentTargetOutputPop = "POP00";
         currentTargetChgPcp    = "PCP02";
@@ -1201,7 +1201,7 @@ void runSmartBmsControl() {
 
       // Şebeke şarjını kapat, SBU (Akü/Solar) moduna dön ve normal %90 üst sınır korumasına bırak!
       sendInverterCommand("PCP03", 700);
-      sendInverterCommand("MUCHGC002", 700);
+      sendInverterCommand("MUCHGC010", 700);
       sendInverterCommand("PSDV46.0", 700);
       sendInverterCommand("PBCV48.0", 700);
       sendInverterCommand("PBDV53.0", 700);
@@ -1312,7 +1312,8 @@ void runSmartBmsControl() {
   bool urgentCellEmerg    = (bms.maxCellV >= cfg.cellEmergV && currentTargetChargeAmp > cfg.balChargeAmp);
   bool urgentLowGrid      = (!invReallyInUtl && lowBatCond && popRetryReady);
   bool urgentEmergChg     = (emergChgCond && (!emergGridChgActive || (invSet.valid && invSet.chgPrio != 2)) && pcpRetryReady);
-  bool urgentAction       = thermalEscalated || urgentLowGrid || urgentEmergChg || urgentSocOrCellCap || urgentCellSoften || urgentCellEmerg;
+  bool needGrid10A        = (invSet.valid && invSet.gridChgA != 10 && pcpRetryReady);
+  bool urgentAction       = thermalEscalated || urgentLowGrid || urgentEmergChg || needGrid10A || urgentSocOrCellCap || urgentCellSoften || urgentCellEmerg;
 
   // EEPROM koruması: Sadece rutin yumuşak geçişlerde 30 sn bekle; kritik olaylarda ve kullanıcı ayarında 0ms ANINDA çalıştır!
   if (!urgentAction && !forceSmartCheck && (millis() - lastInverterCmdMs < 30000)) return;
@@ -1321,9 +1322,10 @@ void runSmartBmsControl() {
   // --- KATMAN 2 (ÖNCELİKLİ DEŞARJ GÜVENLİĞİ): CANLI QPIRI DOĞRULAMALI & TEKRAR DENEMELİ ŞEBEKE / AKÜ GEÇİŞİ ---
   bool enterGridNow = lowBatCond;
   bool realSolarChg = (inv.pvPowerWatt >= 150) || (!inv.acChgOn && bms.current >= 2.5f);
+  bool nightAcReady = (bms.soc >= (cfg.socToBattery + 10.0f)) && (bms.minCellV >= 3.30f);
   bool readyForBat  = (bms.soc >= cfg.socToBattery) &&
                       (bms.minCellV >= 3.25f) &&
-                      (realSolarChg || bms.minCellV >= 3.31f);
+                      (realSolarChg || (!inv.acChgOn && bms.minCellV >= 3.31f) || nightAcReady);
 
   String targetPop = "";
   if (enterGridNow && !invReallyInUtl) {
@@ -1368,13 +1370,25 @@ void runSmartBmsControl() {
   } else if (emergGridChgActive && bms.soc >= cfg.socGridChgOff && bms.minCellV >= 3.18f && pcpRetryReady) {
     lastPcpAttemptMs = millis();
     String r1 = sendInverterCommand("PCP03", 800);
-    String r2 = sendInverterCommand("MUCHGC002", 800);
+    String r2 = sendInverterCommand("MUCHGC010", 800);
     if (r1.indexOf("ACK") >= 0) {
       emergGridChgActive = false;
       currentTargetChgPcp = "PCP03";
-      if (invSet.valid) { invSet.chgPrio = 3; if (r2.indexOf("ACK") >= 0) invSet.gridChgA = 2; }
+      if (invSet.valid) { invSet.chgPrio = 3; if (r2.indexOf("ACK") >= 0) invSet.gridChgA = 10; }
       forceQpiriRefresh = true;
-      inv.lastCmdSent = "PCP03+2A [Acil Sarj Tamam -> OSO] " + r1 + "/" + r2;
+      inv.lastCmdSent = "PCP03+10A [Acil Sarj Tamam -> OSO] " + r1 + "/" + r2;
+      lastInverterCmdMs = millis();
+    }
+  }
+
+  // Şebeke şarj akımını (Prog 11) her zaman 10A (MUCHGC010) olarak sabit tut!
+  if (invSet.valid && invSet.gridChgA != 10 && pcpRetryReady) {
+    lastPcpAttemptMs = millis();
+    String rg = sendInverterCommand("MUCHGC010", 800);
+    if (rg.indexOf("ACK") >= 0) {
+      invSet.gridChgA = 10;
+      forceQpiriRefresh = true;
+      inv.lastCmdSent = "MUCHGC010 [Sebeke Sarji Sabit 10A] -> " + rg;
       lastInverterCmdMs = millis();
     }
   }
@@ -1686,7 +1700,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
       prefs.putInt("lastBalM", pid);
       prefs.putBool("otFull", false);
       sendInverterCommand("PCP03", 700);
-      sendInverterCommand("MUCHGC002", 700);
+      sendInverterCommand("MUCHGC010", 700);
       sendInverterCommand("POP02", 700);
       currentTargetOutputPop = "POP02";
       currentTargetChgPcp    = "PCP03";
@@ -2153,7 +2167,7 @@ void setup() {
         prefs.putInt("lastBalM", pid);
         prefs.putBool("otFull", false);
         sendInverterCommand("PCP03", 700);
-        sendInverterCommand("MUCHGC002", 700);
+        sendInverterCommand("MUCHGC010", 700);
         sendInverterCommand("POP02", 700);
         currentTargetOutputPop = "POP02";
         currentTargetChgPcp    = "PCP03";

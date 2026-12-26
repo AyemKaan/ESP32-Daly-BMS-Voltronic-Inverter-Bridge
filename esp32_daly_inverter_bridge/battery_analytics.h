@@ -274,6 +274,10 @@ void updateBatteryAnalytics(
     if (pvW >= 150 && bmsA >= 1.5f) {
       int mB = (int)((needBatAh / max(1.5f, emaChgA)) * 60.0f) + ((minCellV < 3.20f) ? 15 : 0);
       batAi.toBatTxt = fmtBatEta(mB) + " • Hedef %" + String(socToBat, 0) + " & 3.25V";
+    } else if (bmsA >= 1.5f) {
+      float needNightAh = max(2.0f, (((socToBat + 10.0f) - soc) / 100.0f) * effRated);
+      int mNight = (int)((needNightAh / max(1.5f, emaChgA)) * 60.0f);
+      batAi.toBatTxt = fmtBatEta(mNight) + " (10A Şebeke ile %" + String(socToBat + 10.0f, 0) + " veya Sabah Güneşle %" + String(socToBat, 0) + ")";
     } else {
       int mAfter8 = constrain((int)((needBatKwh / 1.35f) * 60.0f) + 15, 25, 210);
       char clk[8];
