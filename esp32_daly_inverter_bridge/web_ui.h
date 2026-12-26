@@ -309,6 +309,7 @@ const char INDEX_HTML[] PROGMEM = R"HTMLEND(
       <div class="row"><span>Aktif Maks / Şebeke Şarj Akımı</span><strong id="roAmps">100A / 10A</strong></div>
       <div class="row"><span>Desteklenen Kademeler (QMCHGCR/U)</span><strong id="roAmpCaps">10–110A / 2–80A</strong></div>
       <div class="row"><span>Fabrika Referansı (QDI)</span><strong id="roQdi" style="font-size:11px;color:#94a3b8">230V/50Hz • 56.4/54.0/42.0V • 50A/30A</strong></div>
+      <div class="row"><span>Akü Voltajı (BMS / İnverter)</span><strong id="roBatVComp">--.--V / --.--V</strong></div>
       <div class="row"><span>Anlık Şarj / Deşarj Akımı (QPIGS)</span><strong id="roInvCur">0A / 0A</strong></div>
       <div class="btns" style="margin-top:8px">
         <button class="blu" onclick="openSettingsTab('inv')">⚙️ İnverter Ayarlarını Düzenle ▸</button>
@@ -847,6 +848,12 @@ function renderData(d){
     document.getElementById('aiEnergyRem').innerText = 'Depo: ' + Number(ai.uKwh||0).toFixed(2) + ' kWh • Hedefe: +' + Number(ai.nKwh||0).toFixed(2) + ' kWh';
     document.getElementById('aiNextBal').innerText   = ai.nextBal || '---';
     document.getElementById('aiAdvice').innerText    = ai.advice || 'Veriler toplanıyor...';
+  }
+  if(i.batV !== undefined){
+    const bV = Number(b.sumV || b.v || 0);
+    const iV = Number(i.batV || 0);
+    const dV = iV - bV;
+    document.getElementById('roBatVComp').innerText = `${bV.toFixed(2)}V / ${iV.toFixed(2)}V (${dV>=0?'+':''}${dV.toFixed(2)}V)`;
   }
   document.getElementById('roInvCur').innerText = (i.chgA||0) + ' A Şarj / ' + (i.disA||0) + ' A Deşarj';
   if(i.igbtT !== undefined){

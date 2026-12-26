@@ -361,26 +361,28 @@ void pollInverterSettings() {
         st = i + 1;
       }
     }
-    invSet.valid     = true;
-    invSet.outNomV   = (int)(p[2] + 0.5f);
-    invSet.outNomHz  = (int)(p[3] + 0.5f);
-    invSet.ratedW    = (int)p[6];
-    invSet.backGridV = p[8];
-    invSet.cutOffV   = p[9];
-    invSet.bulkV     = p[10];
-    invSet.floatV    = p[11];
-    invSet.battType  = (int)p[12];
-    invSet.gridChgA  = (int)p[13];
-    invSet.maxChgA   = (int)p[14];
-    invSet.acRange   = (int)p[15];
-    invSet.outPrio   = (int)p[16];
-    invSet.chgPrio   = (int)p[17];
-    invSet.backBatV  = p[22];
-    if (invSet.outPrio >= 0 && invSet.outPrio <= 2) {
-      currentTargetOutputPop = "POP0" + String(invSet.outPrio);
-    }
-    if (invSet.chgPrio >= 0 && invSet.chgPrio <= 3) {
-      currentTargetChgPcp = "PCP0" + String(invSet.chgPrio);
+    if (idx >= 23 && p[10] >= 48.0f && p[10] <= 62.0f) {
+      invSet.valid     = true;
+      invSet.outNomV   = (int)(p[2] + 0.5f);
+      invSet.outNomHz  = (int)(p[3] + 0.5f);
+      invSet.ratedW    = (int)p[6];
+      invSet.backGridV = p[8];
+      invSet.cutOffV   = p[9];
+      invSet.bulkV     = p[10];
+      invSet.floatV    = p[11];
+      invSet.battType  = (int)p[12];
+      invSet.gridChgA  = (int)p[13];
+      invSet.maxChgA   = (int)p[14];
+      invSet.acRange   = (int)p[15];
+      invSet.outPrio   = (int)p[16];
+      invSet.chgPrio   = (int)p[17];
+      invSet.backBatV  = p[22];
+      if (invSet.outPrio >= 0 && invSet.outPrio <= 2) {
+        currentTargetOutputPop = "POP0" + String(invSet.outPrio);
+      }
+      if (invSet.chgPrio >= 0 && invSet.chgPrio <= 3) {
+        currentTargetChgPcp = "PCP0" + String(invSet.chgPrio);
+      }
     }
   }
   String qf = sendInverterCommand("QFLAG", 500);
@@ -532,53 +534,58 @@ void pollInverter() {
         start = i + 1;
       }
     }
-    inv.connected      = true;
-    inv.gridVoltage    = v[0];
-    inv.gridFreq       = v[1];
-    inv.acOutVoltage   = v[2];
-    inv.acOutFreq      = v[3];
-    inv.acLoadVA       = (int)v[4];
-    inv.acLoadWatt     = (int)v[5];
-    inv.loadPercent    = (int)v[6];
-    inv.invBattVoltage = v[8];
-    inv.chgCurrent     = (int)v[9];
-    inv.invBatPct      = constrain((int)v[10], 0, 100);
-    inv.mpptTemp       = (int)v[11];
-    int q1Max          = max(max(inv.igbtTemp, inv.dcdcTemp), max(inv.trafoTemp, inv.sccTemp));
-    inv.invTemp        = (q1Max > 0) ? q1Max : inv.mpptTemp;
-    inv.pvCurrent      = v[12];
-    inv.pvVoltage      = v[13];
-    inv.disCurrent     = (int)v[15];
-    if (tok16.length() >= 8) {
-      inv.sccChgOn = (tok16[6] == '1');
-      inv.acChgOn  = (tok16[7] == '1');
-    } else {
-      inv.sccChgOn = (v[19] >= 15);
-      inv.acChgOn  = false;
+    if (start < (int)data.length() && idx < 21) {
+      v[idx++] = data.substring(start).toFloat();
     }
-    inv.pvPowerWatt    = (int)v[19];
-    if (inv.pvPowerWatt == 0 && inv.pvVoltage > 10 && inv.pvVoltage <= 160.0f) {
-      inv.pvPowerWatt = (int)(inv.pvVoltage * inv.pvCurrent);
-    }
-    // Gece ADC gürültüsü temizliği (PV < 15W veya PV voltajı < 40V iken 0W say)
-    if (inv.pvPowerWatt < 15 || inv.pvVoltage < 40.0f) {
-      inv.pvPowerWatt = 0;
-      inv.pvCurrent   = 0.0f;
-    } else if (inv.pvVoltage > 60.0f) {
-      // 450V HV-MPPT (PI30 v96.00) v[12]'de akü şarj akımını döndürür; gerçek panel dizi akımı = P / V
-      inv.pvCurrent   = (float)inv.pvPowerWatt / inv.pvVoltage;
-    }
-    inv.lastUpdateMs   = millis();
+    if (idx >= 20 && v[8] >= 30.0f && v[8] <= 70.0f) {
+      inv.connected      = true;
+      inv.gridVoltage    = v[0];
+      inv.gridFreq       = v[1];
+      inv.acOutVoltage   = v[2];
+      inv.acOutFreq      = v[3];
+      inv.acLoadVA       = (int)v[4];
+      inv.acLoadWatt     = (int)v[5];
+      inv.loadPercent    = (int)v[6];
+      inv.invBattVoltage = v[8];
+      inv.chgCurrent     = (int)v[9];
+      inv.invBatPct      = constrain((int)v[10], 0, 100);
+      inv.mpptTemp       = (int)v[11];
+      int q1Max          = max(max(inv.igbtTemp, inv.dcdcTemp), max(inv.trafoTemp, inv.sccTemp));
+      inv.invTemp        = (q1Max > 0) ? q1Max : inv.mpptTemp;
+      inv.pvCurrent      = v[12];
+      inv.pvVoltage      = v[13];
+      inv.disCurrent     = (int)v[15];
+      if (tok16.length() >= 8) {
+        inv.sccChgOn = (tok16[6] == '1');
+        inv.acChgOn  = (tok16[7] == '1');
+      } else {
+        inv.sccChgOn = (v[19] >= 15);
+        inv.acChgOn  = false;
+      }
+      inv.pvPowerWatt    = (int)v[19];
+      if (inv.pvPowerWatt == 0 && inv.pvVoltage > 10 && inv.pvVoltage <= 160.0f) {
+        inv.pvPowerWatt = (int)(inv.pvVoltage * inv.pvCurrent);
+      }
+      // Gece ADC gürültüsü temizliği (PV < 15W veya PV voltajı < 40V iken 0W say)
+      if (inv.pvPowerWatt < 15 || inv.pvVoltage < 40.0f) {
+        inv.pvPowerWatt = 0;
+        inv.pvCurrent   = 0.0f;
+      } else if (inv.pvVoltage > 60.0f) {
+        // 450V HV-MPPT (PI30 v96.00) v[12]'de akü şarj akımını döndürür; gerçek panel dizi akımı = P / V
+        inv.pvCurrent   = (float)inv.pvPowerWatt / inv.pvVoltage;
+      }
+      inv.lastUpdateMs   = millis();
 
-    // İnverterin gerçek anlık çalışma modunu (QMOD) oku
-    String m = sendInverterCommand("QMOD", 400);
-    if (m.startsWith("(") && m.length() >= 2) {
-      char mc = m[1];
-      if      (mc == 'B') inv.workMode = "Akü / Solar Modu (B)";
-      else if (mc == 'L') inv.workMode = "Şebeke Modu (L)";
-      else if (mc == 'S') inv.workMode = "Bekleme (S)";
-      else if (mc == 'F') inv.workMode = "Hata (F)";
-      else if (mc == 'P') inv.workMode = "Açılıyor (P)";
+      // İnverterin gerçek anlık çalışma modunu (QMOD) oku
+      String m = sendInverterCommand("QMOD", 400);
+      if (m.startsWith("(") && m.length() >= 2) {
+        char mc = m[1];
+        if      (mc == 'B') inv.workMode = "Akü / Solar Modu (B)";
+        else if (mc == 'L') inv.workMode = "Şebeke Modu (L)";
+        else if (mc == 'S') inv.workMode = "Bekleme (S)";
+        else if (mc == 'F') inv.workMode = "Hata (F)";
+        else if (mc == 'P') inv.workMode = "Açılıyor (P)";
+      }
     }
   } else {
     if (millis() - inv.lastUpdateMs > 15000) inv.connected = false;
@@ -604,6 +611,14 @@ void initBmsRs485AutoPins() {
   }
   Serial1.begin(bmsBaud, SERIAL_8N1, bmsRxPin, bmsTxPin);
   bmsDiagInfo = "RS485 (RX=" + String(bmsRxPin) + ",TX=" + String(bmsTxPin) + ")";
+}
+
+// Daly 13-byte RS485 çerçevesi 8-bit toplama (checksum) doğrulayıcı
+bool verifyDalyChecksum(const uint8_t* fr) {
+  if (fr[0] != 0xA5) return false;
+  uint8_t s = 0;
+  for (int i = 0; i < 12; i++) s += fr[i];
+  return (s == fr[12]);
 }
 
 // RS485 üzerinden tek 13-byte Daly komutu gönderip yanıtı oku (otomatik yön kontrollü HW-519-R4)
@@ -645,7 +660,7 @@ bool sendDalyRs485(uint8_t hostAddr, uint8_t cmdId, uint8_t* respBuf, int expect
     memmove(respBuf, respBuf + 13, got - 13);
     got -= 13;
   }
-  return (got >= 13 && respBuf[0] == 0xA5 && respBuf[1] == 0x01 && respBuf[2] == cmdId);
+  return (got >= 13 && respBuf[0] == 0xA5 && respBuf[1] == 0x01 && respBuf[2] == cmdId && verifyDalyChecksum(respBuf));
 }
 
 void pollDalyBMS() {
@@ -674,23 +689,27 @@ void pollDalyBMS() {
     uint16_t rawCur = (buf[8] << 8) | buf[9];
     uint16_t rawSoc = (buf[10] << 8) | buf[11];
 
-    bms.totalVoltage = rawV * 0.1f;
-    bms.current      = ((int32_t)rawCur - 30000) * 0.1f;
-    bms.soc          = rawSoc * 0.1f;
-    bms.connected    = true;
-    bms.lastUpdateMs = millis();
+    if (rawV >= 300 && rawV <= 700 && rawSoc <= 1000) {
+      bms.totalVoltage = rawV * 0.1f;
+      bms.current      = ((int32_t)rawCur - 30000) * 0.1f;
+      bms.soc          = rawSoc * 0.1f;
+      bms.connected    = true;
+      bms.lastUpdateMs = millis();
+    }
   }
   delay(8);
 
   // 0x91: Max ve Min Hücre Voltajı
   if (sendDalyRs485(bmsHostAddr, 0x91, buf, 1)) {
     uint16_t maxMv = (buf[4] << 8) | buf[5];
-    bms.maxCellV   = maxMv / 1000.0f;
-    bms.maxCellNum = buf[6];
     uint16_t minMv = (buf[7] << 8) | buf[8];
-    bms.minCellV   = minMv / 1000.0f;
-    bms.minCellNum = buf[9];
-    bms.cellDiffMv = (float)(maxMv - minMv);
+    if (maxMv >= 2000 && maxMv <= 4200 && minMv >= 2000 && minMv <= maxMv) {
+      bms.maxCellV   = maxMv / 1000.0f;
+      bms.maxCellNum = buf[6];
+      bms.minCellV   = minMv / 1000.0f;
+      bms.minCellNum = buf[9];
+      bms.cellDiffMv = (float)(maxMv - minMv);
+    }
   }
   delay(8);
 
@@ -723,7 +742,7 @@ void pollDalyBMS() {
   if (sendDalyRs485(bmsHostAddr, 0x95, buf, 6)) {
     for (int f = 0; f < 6; f++) {
       uint8_t* fr = &buf[f * 13];
-      if (fr[0] == 0xA5 && fr[2] == 0x95) {
+      if (fr[0] == 0xA5 && fr[2] == 0x95 && verifyDalyChecksum(fr)) {
         int frameIdx = fr[4] - 1;
         if (frameIdx >= 0 && frameIdx < 6) {
           for (int c = 0; c < 3; c++) {
@@ -1075,7 +1094,7 @@ void runSmartBmsControl() {
   if (nextTherm == 3) {
     thermalLevel = 3;
     smartStatusMsg = "ACIL TERMAL BYPASS (" + String(inv.invTemp) + "C -> Sebeke + " + String(cfg.balChargeAmp) + "A)";
-    if (!thermalBypassActive || currentTargetOutputPop != "POP00" || currentTargetChargeAmp != cfg.balChargeAmp) {
+    if (!thermalBypassActive || (invSet.valid ? (invSet.outPrio != 0) : (currentTargetOutputPop != "POP00")) || currentTargetChargeAmp != cfg.balChargeAmp) {
       String rPop = sendInverterCommand("POP00", 800);
       delay(250);
       String usedCmd;
@@ -1094,7 +1113,7 @@ void runSmartBmsControl() {
   if (thermalLevel == 3 && nextTherm < 3) {
     thermalLevel = nextTherm;
     thermalBypassActive = false;
-    if (!bms.connected || (bms.soc >= cfg.socToBattery && bms.minCellV >= (cfg.cellLowCutV + 0.15f))) {
+    if (!bms.connected || (bms.soc >= cfg.socToBattery && bms.minCellV >= 3.25f)) {
       String rPop = sendInverterCommand("POP02", 800);
       currentTargetOutputPop = "POP02";
       pollInverterSettings();
@@ -1212,7 +1231,7 @@ void runSmartBmsControl() {
       sendInverterCommand("PCP03", 700);
       sendInverterCommand(formatMuchgcCmd(cfg.gridChargeAmp), 700);
       sendInverterCommand("PSDV46.0", 700);
-      sendInverterCommand("PBCV48.0", 700);
+      sendInverterCommand("PBCV48.5", 700);
       sendInverterCommand("PBDV53.0", 700);
       sendInverterCommand("POP02", 700);
       currentTargetOutputPop = "POP02";
@@ -1512,7 +1531,10 @@ String buildStatusJson() {
   j += "\"ok\":" + String(bms.connected ? "true" : "false") + ",";
   j += "\"ip\":\"" + String(BMS_IP) + "\",";
   j += "\"diag\":\"" + bmsDiagInfo + "\",";
+  float cellSum = 0.0f;
+  for (int i = 0; i < 16; i++) cellSum += bms.cellVoltages[i];
   j += "\"v\":" + String(bms.totalVoltage, 2) + ",";
+  j += "\"sumV\":" + String((cellSum > 30.0f) ? cellSum : bms.totalVoltage, 2) + ",";
   j += "\"a\":" + String(bms.current, 1) + ",";
   j += "\"w\":" + String((int)(bms.totalVoltage * bms.current)) + ",";
   j += "\"soc\":" + String(bms.soc, 1) + ",";
@@ -1569,6 +1591,7 @@ String buildStatusJson() {
   j += "\"pvV\":" + String(inv.pvVoltage, 1) + ",";
   j += "\"pvA\":" + String(inv.pvCurrent, 1) + ",";
   j += "\"pvW\":" + String(inv.pvPowerWatt) + ",";
+  j += "\"batV\":" + String(inv.invBattVoltage, 2) + ",";
   j += "\"batPct\":" + String(inv.invBatPct) + ",";
   j += "\"chgA\":" + String(inv.chgCurrent) + ",";
   j += "\"disA\":" + String(inv.disCurrent) + ",";
