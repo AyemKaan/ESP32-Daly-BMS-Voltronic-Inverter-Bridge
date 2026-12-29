@@ -1,8 +1,17 @@
+// ============================================================================
+// ESP32 Daly BMS & Voltronic Inverter Bridge
+// Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
+// Website : https://kaanyildirim.com/
+// Repo    : https://github.com/AyemKaan/ESP32-Daly-BMS-Voltronic-Inverter-Bridge
+// Copyright (C) 2026 Kaan Yıldırım (Ayem Kaan Yildirim) — Licensed under GNU GPL-3.0
+// SPDX-License-Identifier: GPL-3.0-or-later
+// GPL-3.0 Sec. 7(b): Mandatory attribution — retain Kaan Yıldırım, https://kaanyildirim.com/ & https://github.com/AyemKaan/ESP32-Daly-BMS-Voltronic-Inverter-Bridge in all copies, UIs & forks.
+// ============================================================================
 #pragma once
 const char INDEX_HTML[] PROGMEM = R"HTMLEND(
 <!DOCTYPE html>
 <html lang="tr">
-<head>
+<head><meta name="author" content="Kaan Yıldırım — https://kaanyildirim.com/ — https://github.com/AyemKaan/ESP32-Daly-BMS-Voltronic-Inverter-Bridge">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#090f1d">

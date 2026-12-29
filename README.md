@@ -264,3 +264,11 @@ Voltronic PI30 heatsinks normally operate at `45–70 °C` under load, ramp fans
 - `48V` DC battery banks can deliver lethal fault currents and `230V` AC inverter outputs carry shock hazards. Always isolate DC/AC breakers before wiring.
 - Power both `HW-519-R4` and `MAX3232` strictly from the ESP32 **`3V3`** (`3.3V`) rail.
 - Never commit `secrets.h`, `mqtt_config.js`, or private Android `.keystore` files to public repositories.
+
+---
+
+## License & Mandatory Attribution (GNU GPL-3.0 Section 7(b))
+
+- **Author:** [Kaan Yıldırım (Ayem Kaan Yildirim)](https://kaanyildirim.com/) · [GitHub](https://github.com/AyemKaan) · [Repository](https://github.com/AyemKaan/ESP32-Daly-BMS-Voltronic-Inverter-Bridge)
+- **License:** Copyright (C) 2026 [Kaan Yıldırım](https://kaanyildirim.com/) — Licensed under the **GNU General Public License v3.0 (GPL-3.0)** (`SPDX-License-Identifier: GPL-3.0-or-later`). See [LICENSE](LICENSE).
+- **Mandatory Attribution Notice (GNU GPL-3.0 Section 7(b)):** Any copy, fork, redistribution, or derivative work must visibly retain **`Kaan Yıldırım`**, **`https://kaanyildirim.com/`**, and **`https://github.com/AyemKaan/ESP32-Daly-BMS-Voltronic-Inverter-Bridge`** in source headers, documentation, exported reports, console banners, and interactive user interfaces (*Appropriate Legal Notices*). Removing attribution or closing the source terminates license rights. See [NOTICE](NOTICE).
